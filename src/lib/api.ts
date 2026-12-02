@@ -255,7 +255,11 @@ export const createStaffCampaign = (input: Omit<StaffCampaign, "id" | "created_a
   request<StaffCampaign>("/api/v1/admin/campaigns/", { method: "POST", body: JSON.stringify(input) });
 export const updateStaffCampaign = (id: number, input: Partial<Pick<StaffCampaign, "is_active">>) =>
   request<StaffCampaign>("/api/v1/admin/campaigns/" + encodeURIComponent(String(id)) + "/", { method: "PATCH", body: JSON.stringify(input) });
-export const getStaffCustomers = () => request<ApiPage<StaffCustomer>>("/api/v1/admin/customers/");
+export const getStaffCustomers = (search = "") => {
+  const query = new URLSearchParams({ page_size: "100" });
+  if (search.trim()) query.set("search", search.trim());
+  return request<ApiPage<StaffCustomer>>("/api/v1/admin/customers/?" + query.toString());
+};
 export const getInventoryParts = (lowStock = false, page = 1) => request<ApiPage<InventoryPart>>(
   "/api/v1/admin/inventory/parts/?page=" + page + "&page_size=100" + (lowStock ? "&low_stock=true" : ""),
 );

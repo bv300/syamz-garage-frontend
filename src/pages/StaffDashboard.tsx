@@ -1447,13 +1447,23 @@ export default function StaffDashboard() {
 
   useEffect(() => {
     if (!staff || section !== "customers" || (!isMockMode && !canBrowseCustomers)) return;
-    getStaffCustomers()
-      .then((page) => {
-        setCustomers(page.results);
-        setLoadError("");
-      })
-      .catch((caught) => setLoadError(caught instanceof Error ? caught.message : "Customer records are unavailable."));
-  }, [staff, section, canBrowseCustomers]);
+    let currentRequest = true;
+    const timeout = window.setTimeout(() => {
+      getStaffCustomers(search)
+        .then((page) => {
+          if (!currentRequest) return;
+          setCustomers(page.results);
+          setLoadError("");
+        })
+        .catch((caught) => {
+          if (currentRequest) setLoadError(caught instanceof Error ? caught.message : "Customer records are unavailable.");
+        });
+    }, 250);
+    return () => {
+      currentRequest = false;
+      window.clearTimeout(timeout);
+    };
+  }, [staff, section, canBrowseCustomers, search]);
 
   async function staffLogin(user: ApiUser) {
     setStaff(user);
@@ -1508,10 +1518,13 @@ export default function StaffDashboard() {
     [row.id, row.customer, row.customer_email, row.vehicle, row.vehicle_summary, row.service, row.service_name, row.status]
       .some((value) => String(value || "").toLowerCase().includes(search.toLowerCase())),
   );
-  const filteredCustomers = customers.filter((customer) =>
-    [customer.full_name, customer.email, customer.phone_number]
-      .some((value) => String(value || "").toLowerCase().includes(search.toLowerCase())),
-  );
+  const filteredCustomers = isMockMode
+    ? customers.filter((customer) =>
+      [customer.full_name, customer.email, customer.phone_number]
+        .concat(customer.vehicle_plate_numbers || [])
+        .some((value) => String(value || "").toLowerCase().includes(search.toLowerCase())),
+    )
+    : customers;
 
   return (
     <main className="staff-app">
@@ -1541,7 +1554,7 @@ export default function StaffDashboard() {
         <header className="workspace-topbar">
           <div className="breadcrumbs"><span>Syamz Garage</span><span>/</span><strong>{sectionInfo?.label}</strong>{isMockMode && <span className="mock-pill">MOCK API</span>}</div>
           <div className="topbar-actions">
-            <label className="global-search"><Icon name="search" size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search vehicles, bookings..." /><kbd>⌘ K</kbd></label>
+            <label className="global-search"><Icon name="search" size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={section === "customers" ? "Search customers, phone or plate..." : "Search vehicles, bookings..."} /><kbd>⌘ K</kbd></label>
             <button className="icon-button" aria-label="Notifications"><Icon name="bell" size={18} /><i /></button>
             <span className="topbar-avatar">{initials(staff.full_name)}</span>
           </div>
