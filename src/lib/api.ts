@@ -8,6 +8,7 @@ import type {
   CustomerProfile,
   CustomerDataDeletionRequest,
   CustomerNotification,
+  CustomerServiceHistory,
   InventoryAdjustment,
   InventoryPart,
   PurchaseOrder,
@@ -40,7 +41,9 @@ const mockRoutes: Record<string, string> = {
   "/api/v1/services/": "/mock/v1/services/",
   "/api/v1/admin/dashboard/": "/mock/v1/admin/dashboard/",
   "/api/v1/admin/customers/": "/mock/v1/admin/customers/",
-  "/api/v1/me/appointments/": "/mock/v1/admin/appointments/",
+  "/api/v1/me/appointments/": "/mock/v1/me/appointments/",
+  "/api/v1/admin/appointments/": "/mock/v1/admin/appointments/",
+  "/api/v1/me/service-history/": "/mock/v1/me/service-history/",
   "/api/v1/jobs/": "/mock/v1/admin/jobs/",
   "/api/v1/admin/security/tokens/": "/mock/v1/admin/security/tokens/",
   "/api/v1/me/estimates/": "/mock/v1/me/estimates/",
@@ -196,6 +199,7 @@ export async function register(input: {
   full_name: string;
   phone_number: string;
   referral_code?: string;
+  company_website?: string;
 }) {
   await getCsrfCookie();
   await request("/api/v1/auth/register/", { method: "POST", body: JSON.stringify(input) }, false);
@@ -268,14 +272,14 @@ export const createPurchaseOrder = (input: { supplier: number; expected_at: stri
   request<PurchaseOrder>("/api/v1/admin/inventory/purchase-orders/", { method: "POST", body: JSON.stringify(input) });
 export const transitionPurchaseOrder = (id: number, action: "order" | "receive" | "cancel") =>
   request<PurchaseOrder>(`/api/v1/admin/inventory/purchase-orders/${id}/${action}/`, { method: "POST" });
-export const getAppointments = () => request<ApiPage<AppointmentRow>>("/api/v1/me/appointments/");
+export const getAppointments = () => request<ApiPage<AppointmentRow>>("/api/v1/admin/appointments/");
 export const updateAppointmentStatus = (id: string | number, status: "confirmed" | "cancelled") =>
-  request<AppointmentRow>("/api/v1/me/appointments/" + encodeURIComponent(String(id)) + "/status/", {
+  request<AppointmentRow>("/api/v1/admin/appointments/" + encodeURIComponent(String(id)) + "/status/", {
     method: "POST",
     body: JSON.stringify({ status }),
   });
 export const createJobCard = (appointmentId: string | number) =>
-  request<JobRow>("/api/v1/me/appointments/" + encodeURIComponent(String(appointmentId)) + "/create-job/", {
+  request<JobRow>("/api/v1/admin/appointments/" + encodeURIComponent(String(appointmentId)) + "/create-job/", {
     method: "POST",
   });
 export const getJobs = () => request<ApiPage<JobRow>>("/api/v1/jobs/");
@@ -359,6 +363,13 @@ export const updateCustomerProfile = (input: Partial<Pick<CustomerProfile,
 });
 export const getCustomerAppointments = () =>
   request<ApiPage<CustomerAppointment>>("/api/v1/me/appointments/");
+export const cancelCustomerAppointment = (id: number | string) =>
+  request<CustomerAppointment>(`/api/v1/me/appointments/${encodeURIComponent(String(id))}/cancel/`, { method: "POST" });
+export const rescheduleCustomerAppointment = (id: number | string, scheduled_for: string) =>
+  request<CustomerAppointment>(`/api/v1/me/appointments/${encodeURIComponent(String(id))}/reschedule/`, {
+    method: "POST",
+    body: JSON.stringify({ scheduled_for }),
+  });
 export const getCustomerEstimates = () =>
   request<ApiPage<CustomerEstimate>>("/api/v1/me/estimates/");
 export const decideCustomerEstimate = (
@@ -389,6 +400,16 @@ export const getCustomerFeedback = () => request<ApiPage<CustomerFeedback>>("/ap
 export const createCustomerFeedback = (input: { job_card: number; rating: number; comment: string }) =>
   request<CustomerFeedback>("/api/v1/me/feedback/", { method: "POST", body: JSON.stringify(input) });
 export const getCustomerJobs = () => request<ApiPage<JobRow>>("/api/v1/jobs/");
+export const getCustomerServiceHistory = (
+  page = 1,
+  filters: { vehicle?: number; from?: string; to?: string } = {},
+) => {
+  const query = new URLSearchParams({ page: String(page) });
+  if (filters.vehicle) query.set("vehicle", String(filters.vehicle));
+  if (filters.from) query.set("from", filters.from);
+  if (filters.to) query.set("to", filters.to);
+  return request<ApiPage<CustomerServiceHistory>>(`/api/v1/me/service-history/?${query.toString()}`);
+};
 
 export const createVehicle = (vehicle: Omit<Vehicle, "id">) =>
   request<Vehicle>("/api/v1/me/vehicles/", { method: "POST", body: JSON.stringify(vehicle) });

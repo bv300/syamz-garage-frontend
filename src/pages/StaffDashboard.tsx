@@ -1427,7 +1427,10 @@ export default function StaffDashboard() {
 
   useEffect(() => {
     if (!staff) return;
-    Promise.all([getOverview(), getAppointments(), getJobs()])
+    const appointmentRequest = isMockMode || ["owner", "advisor", "store_manager"].includes(staff.role)
+      ? getAppointments()
+      : Promise.resolve({ results: [] as AppointmentRow[] });
+    Promise.all([getOverview(), appointmentRequest, getJobs()])
       .then(([nextOverview, appointmentPage, jobPage]) => {
         setOverview({ ...fallbackOverview, ...nextOverview });
         setAppointments(appointmentPage.results);

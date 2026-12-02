@@ -162,9 +162,19 @@ export type Vehicle = {
 export type CustomerAppointment = {
   id: number | string;
   service_name: string;
+  estimated_minutes: number;
   scheduled_for: string;
   status: string;
   vehicle_summary: string;
+};
+
+export type CustomerServiceHistory = {
+  id: number;
+  vehicle: number;
+  service_name: string;
+  vehicle_summary: string;
+  delivered_at: string | null;
+  timeline: { status: string; created_at: string }[];
 };
 
 export type CustomerEstimate = {

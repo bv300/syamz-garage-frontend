@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import Icon from "../components/Icon";
 import {
   bootstrapSession,
+  cancelCustomerAppointment,
   createAppointment,
   createMockBooking,
   createCustomerReferral,
@@ -20,6 +21,7 @@ import {
   getCustomerDeletionRequests,
   getCustomerNotifications,
   getCustomerJobs,
+  getCustomerServiceHistory,
   getCustomerOffers,
   getCustomerReferral,
   getCustomerRewards,
@@ -31,6 +33,7 @@ import {
   downloadCustomerDataExport,
   markAllCustomerNotificationsRead,
   markCustomerNotificationRead,
+  rescheduleCustomerAppointment,
   isMockMode,
   login,
   logout,
@@ -44,6 +47,7 @@ import type {
   CustomerProfile,
   CustomerDataDeletionRequest,
   CustomerNotification,
+  CustomerServiceHistory,
   CustomerFeedback,
   CustomerOffer,
   CustomerReferral,
@@ -72,6 +76,51 @@ const aedFormatter = new Intl.NumberFormat("en-AE", { style: "currency", currenc
 
 function formatAed(amount: string) {
   return aedFormatter.format(Number(amount));
+}
+
+function toLocalDateTimeInput(value: string | Date) {
+  const date = value instanceof Date ? value : new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function icsDateTime(value: Date) {
+  return value.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+}
+
+function icsText(value: string) {
+  return value.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
+}
+
+function downloadAppointmentCalendarEvent(appointment: CustomerAppointment) {
+  const start = new Date(appointment.scheduled_for);
+  if (!Number.isFinite(start.getTime())) return;
+  const end = new Date(start.getTime() + appointment.estimated_minutes * 60_000);
+  const safeId = String(appointment.id).replace(/[^a-zA-Z0-9._-]/g, "-");
+  const calendar = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Syamz Garage//Appointment//EN",
+    "CALSCALE:GREGORIAN",
+    "BEGIN:VEVENT",
+    `UID:appointment-${safeId}@syamz-garage.invalid`,
+    `DTSTAMP:${icsDateTime(new Date())}`,
+    `DTSTART:${icsDateTime(start)}`,
+    `DTEND:${icsDateTime(end)}`,
+    `SUMMARY:${icsText("Syamz Garage - " + appointment.service_name)}`,
+    `DESCRIPTION:${icsText(appointment.vehicle_summary)}`,
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n");
+  const url = URL.createObjectURL(new Blob([calendar], { type: "text/calendar;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `syamz-appointment-${safeId}.ics`;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function calendarDay(value: string) {
@@ -149,6 +198,14 @@ export default function CustomerPortal() {
   const [vehicles, setVehicles] = useState<Vehicle[]>(isMockMode ? [demoVehicle] : []);
   const [appointments, setAppointments] = useState<CustomerAppointment[]>([]);
   const [jobs, setJobs] = useState<JobRow[]>([]);
+  const [serviceHistory, setServiceHistory] = useState<CustomerServiceHistory[]>([]);
+  const [serviceHistoryError, setServiceHistoryError] = useState("");
+  const [serviceHistoryPage, setServiceHistoryPage] = useState(1);
+  const [serviceHistoryHasMore, setServiceHistoryHasMore] = useState(false);
+  const [serviceHistoryLoading, setServiceHistoryLoading] = useState(false);
+  const [historyVehicleFilter, setHistoryVehicleFilter] = useState("");
+  const [historyFrom, setHistoryFrom] = useState("");
+  const [historyTo, setHistoryTo] = useState("");
   const [estimates, setEstimates] = useState<CustomerEstimate[]>([]);
   const [invoices, setInvoices] = useState<CustomerInvoice[]>([]);
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
@@ -165,6 +222,7 @@ export default function CustomerPortal() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reschedulingAppointmentId, setReschedulingAppointmentId] = useState<number | string | null>(null);
   const [showVehicleForm, setShowVehicleForm] = useState(false);
   const [editingVehicleId, setEditingVehicleId] = useState<number | null>(null);
   const [selectedService, setSelectedService] = useState("");
@@ -195,6 +253,7 @@ export default function CustomerPortal() {
       getCustomerFeedback(),
       getCustomerDeletionRequests(),
       getCustomerNotifications(),
+      getCustomerServiceHistory(),
     ]);
     if (optional[0].status === "fulfilled") setRewards(optional[0].value);
     if (optional[1].status === "fulfilled") setOffers(optional[1].value.results);
@@ -203,6 +262,36 @@ export default function CustomerPortal() {
     if (optional[4].status === "fulfilled") setFeedback(optional[4].value.results);
     if (optional[5].status === "fulfilled") setDeletionRequests(optional[5].value.results);
     if (optional[6].status === "fulfilled") setNotifications(optional[6].value.results);
+    if (optional[7].status === "fulfilled") {
+      setServiceHistoryError("");
+      setServiceHistory(optional[7].value.results);
+      setServiceHistoryHasMore(Boolean(optional[7].value.next));
+      setServiceHistoryPage(1);
+    } else {
+      setServiceHistoryError("Service history could not be loaded.");
+    }
+  }
+
+  async function loadServiceHistory(
+    page: number,
+    filters = { vehicle: historyVehicleFilter, from: historyFrom, to: historyTo },
+  ) {
+    setServiceHistoryLoading(true);
+    try {
+      const result = await getCustomerServiceHistory(page, {
+        vehicle: filters.vehicle ? Number(filters.vehicle) : undefined,
+        from: filters.from || undefined,
+        to: filters.to || undefined,
+      });
+      setServiceHistoryError("");
+      setServiceHistory(result.results);
+      setServiceHistoryHasMore(Boolean(result.next));
+      setServiceHistoryPage(page);
+    } catch {
+      setServiceHistoryError("Service history could not be refreshed.");
+    } finally {
+      setServiceHistoryLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -224,13 +313,35 @@ export default function CustomerPortal() {
   }, []);
 
   useEffect(() => {
+    const root = document.documentElement;
+    const previousLanguage = root.lang;
+    const previousDirection = root.dir;
+    const language = profile?.preferred_language ?? "en";
+    root.lang = language;
+    root.dir = language === "ar" ? "rtl" : "ltr";
+    return () => {
+      root.lang = previousLanguage;
+      root.dir = previousDirection;
+    };
+  }, [profile?.preferred_language]);
+
+  useEffect(() => {
     if (!user && !isMockMode) return;
     const interval = window.setInterval(() => {
       getCustomerJobs().then((page) => setJobs(page.results)).catch(() => undefined);
       getCustomerNotifications().then((page) => setNotifications(page.results)).catch(() => undefined);
+      getCustomerServiceHistory(serviceHistoryPage, {
+        vehicle: historyVehicleFilter ? Number(historyVehicleFilter) : undefined,
+        from: historyFrom || undefined,
+        to: historyTo || undefined,
+      }).then((page) => {
+        setServiceHistoryError("");
+        setServiceHistory(page.results);
+        setServiceHistoryHasMore(Boolean(page.next));
+      }).catch(() => setServiceHistoryError("Service history could not be refreshed."));
     }, 30_000);
     return () => window.clearInterval(interval);
-  }, [user]);
+  }, [user, serviceHistoryPage, historyVehicleFilter, historyFrom, historyTo]);
 
   useEffect(() => {
     setSelectedEstimateItems((current) => {
@@ -277,6 +388,7 @@ export default function CustomerPortal() {
               full_name: String(data.get("full_name") || "").trim(),
               phone_number: String(data.get("phone_number") || "").trim(),
               referral_code: String(data.get("referral_code") || "").trim(),
+              company_website: String(data.get("company_website") || ""),
             })
           : await login(email, password);
       setUser(currentUser);
@@ -327,6 +439,41 @@ export default function CustomerPortal() {
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not create the request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelAppointment(appointment: CustomerAppointment) {
+    if (!window.confirm("Cancel this appointment request?")) return;
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const updated = await cancelCustomerAppointment(appointment.id);
+      setAppointments((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setReschedulingAppointmentId(null);
+      setNotice("Appointment request cancelled.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not cancel this appointment.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRescheduleAppointment(event: FormEvent<HTMLFormElement>, appointmentId: number | string) {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    setBusy(true);
+    const localDateTime = String(new FormData(event.currentTarget).get("scheduled_for") || "");
+    try {
+      const updated = await rescheduleCustomerAppointment(appointmentId, new Date(localDateTime).toISOString());
+      setAppointments((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setReschedulingAppointmentId(null);
+      setNotice("Appointment request rescheduled.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not reschedule this appointment.");
     } finally {
       setBusy(false);
     }
@@ -556,6 +703,12 @@ export default function CustomerPortal() {
     setUser(null);
     setVehicles([]);
     setAppointments([]);
+    setReschedulingAppointmentId(null);
+    setServiceHistory([]);
+    setServiceHistoryPage(1);
+    setHistoryVehicleFilter("");
+    setHistoryFrom("");
+    setHistoryTo("");
     setJobs([]);
     setEstimates([]);
     setInvoices([]);
@@ -606,6 +759,7 @@ export default function CustomerPortal() {
             <p>Use your email and password to continue.</p>
             {authMode === "register" && (
               <>
+                <div className="anti-spam-field" aria-hidden="true"><label>Leave this field empty<input name="company_website" tabIndex={-1} autoComplete="off" /></label></div>
                 <label>Full name<input name="full_name" autoComplete="name" required maxLength={150} /></label>
                 <label>Mobile number<input name="phone_number" type="tel" autoComplete="tel" maxLength={32} /></label>
                 <label>Referral code <span className="optional-label">Optional</span><input name="referral_code" maxLength={24} autoCapitalize="characters" /></label>
@@ -717,14 +871,80 @@ export default function CustomerPortal() {
             <section className="portal-panel history-panel">
               <div className="panel-heading"><div><span className="eyebrow">YOUR VISITS</span><h2>Appointment requests</h2></div></div>
               {appointments.map((appointment) => (
-                <div className="history-row" key={appointment.id}>
-                  <span className="history-date"><Icon name="calendar" size={17} /></span>
-                  <div><strong>{appointment.service_name}</strong><span>{appointment.vehicle_summary} · {new Date(appointment.scheduled_for).toLocaleString()}</span></div>
-                  <span className="status-badge">{appointment.status}</span>
-                </div>
+                <article className="customer-appointment-entry" key={appointment.id}>
+                  <div className="history-row">
+                    <span className="history-date"><Icon name="calendar" size={17} /></span>
+                    <div><strong>{appointment.service_name}</strong><span>{appointment.vehicle_summary} · {new Date(appointment.scheduled_for).toLocaleString()}</span></div>
+                    <span className="status-badge">{appointment.status}</span>
+                  </div>
+                  {(new Date(appointment.scheduled_for) > new Date() && appointment.status.toLowerCase() !== "cancelled") || appointment.status.toLowerCase() === "requested" ? (
+                    <div className="appointment-actions">
+                      {new Date(appointment.scheduled_for) > new Date() && appointment.status.toLowerCase() !== "cancelled" && (
+                        <button className="quiet-button" type="button" onClick={() => downloadAppointmentCalendarEvent(appointment)}>Add to calendar</button>
+                      )}
+                      {appointment.status.toLowerCase() === "requested" && <>
+                      <button className="quiet-button" type="button" disabled={busy} onClick={() => setReschedulingAppointmentId((current) => current === appointment.id ? null : appointment.id)}>
+                        {reschedulingAppointmentId === appointment.id ? "Close" : "Reschedule"}
+                      </button>
+                      <button className="quiet-button" type="button" disabled={busy} onClick={() => void handleCancelAppointment(appointment)}>Cancel request</button>
+                      </>}
+                    </div>
+                  ) : null}
+                  {reschedulingAppointmentId === appointment.id && appointment.status.toLowerCase() === "requested" && (
+                    <form className="appointment-reschedule-form" onSubmit={(event) => void handleRescheduleAppointment(event, appointment.id)}>
+                      <label>New date and time<input name="scheduled_for" type="datetime-local" min={toLocalDateTimeInput(new Date())} defaultValue={toLocalDateTimeInput(appointment.scheduled_for)} required /></label>
+                      <button className="quiet-button" disabled={busy}>{busy ? "Saving…" : "Save new time"}</button>
+                    </form>
+                  )}
+                </article>
               ))}
             </section>
           )}
+          <section className="portal-panel history-panel" aria-labelledby="service-history-heading">
+            <div className="panel-heading">
+              <div><span className="eyebrow">COMPLETED VISITS</span><h2 id="service-history-heading">Vehicle service history</h2></div>
+              <button className="quiet-button" type="button" disabled={serviceHistoryLoading} onClick={() => void loadServiceHistory(1)}>
+                {serviceHistoryLoading ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+            <form className="service-history-filters" onSubmit={(event) => { event.preventDefault(); void loadServiceHistory(1); }}>
+              <label>Vehicle
+                <select value={historyVehicleFilter} onChange={(event) => setHistoryVehicleFilter(event.target.value)}>
+                  <option value="">All vehicles</option>
+                  {vehicles.map((vehicle) => <option value={vehicle.id} key={vehicle.id}>{vehicle.make} {vehicle.model} · {vehicle.plate_number}</option>)}
+                </select>
+              </label>
+              <label>From<input type="date" value={historyFrom} onChange={(event) => setHistoryFrom(event.target.value)} /></label>
+              <label>To<input type="date" value={historyTo} onChange={(event) => setHistoryTo(event.target.value)} /></label>
+              <button className="quiet-button" disabled={serviceHistoryLoading}>{serviceHistoryLoading ? "Filtering…" : "Apply filters"}</button>
+              {(historyVehicleFilter || historyFrom || historyTo) && <button className="quiet-button" type="button" disabled={serviceHistoryLoading} onClick={() => {
+                setHistoryVehicleFilter("");
+                setHistoryFrom("");
+                setHistoryTo("");
+                void loadServiceHistory(1, { vehicle: "", from: "", to: "" });
+              }}>Clear</button>}
+            </form>
+            {serviceHistoryError ? <p className="form-error" role="alert">{serviceHistoryError}</p> : serviceHistory.length === 0 ? (
+              <div className="empty-state compact-empty"><strong>No completed services yet</strong><span>Delivered workshop visits will appear here.</span></div>
+            ) : serviceHistory.map((record) => (
+              <article className="service-history-entry" key={record.id}>
+                <div className="service-history-heading">
+                  <strong>{record.service_name}</strong>
+                  <span>{record.vehicle_summary} · {record.delivered_at ? `Delivered ${new Date(record.delivered_at).toLocaleDateString()}` : "Delivery date unavailable"}</span>
+                </div>
+                {record.timeline.length > 0 && <ol className="service-timeline">
+                  {record.timeline.map((entry, index) => <li key={`${record.id}-${entry.status}-${entry.created_at}-${index}`}>
+                    <span>{entry.status}</span><time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time>
+                  </li>)}
+                </ol>}
+              </article>
+            ))}
+            {(serviceHistoryPage > 1 || serviceHistoryHasMore) && <div className="service-history-pagination">
+              <button className="quiet-button" type="button" disabled={serviceHistoryLoading || serviceHistoryPage <= 1} onClick={() => void loadServiceHistory(serviceHistoryPage - 1)}>Newer</button>
+              <span>Page {serviceHistoryPage}</span>
+              <button className="quiet-button" type="button" disabled={serviceHistoryLoading || !serviceHistoryHasMore} onClick={() => void loadServiceHistory(serviceHistoryPage + 1)}>Older</button>
+            </div>}
+          </section>
           {jobs.length > 0 && (
             <section className="portal-panel history-panel">
               <div className="panel-heading"><div><span className="eyebrow">WORKSHOP UPDATES</span><h2>Live service status</h2></div><span className="panel-number">Refreshes every 30 seconds</span></div>
