@@ -381,6 +381,7 @@ export type StaffCustomer = {
   email: string;
   full_name: string;
   phone_number: string;
+  vehicle_plate_numbers?: string[];
   date_joined: string;
   vehicle_count: number;
   appointment_count: number;
